@@ -4,8 +4,9 @@
   manda firmware/lapiz_wifi y dibuja el trazo por inclinacion, con las mismas
   cuentas que el visor de Processing (tools/visor_orientacion_vectores).
 
-  Trama (una por mensaje WebSocket, 50 por segundo):  q0,q1,q2,q3,c
-    q0..q3 = cuaternion de orientacion, c = 1 si la punta toca (Hall)
+  Trama (una por mensaje WebSocket, 50 por segundo):  q0,q1,q2,q3,ax,ay,az,gx,gy,gz,c
+    q0..q3 = cuaternion de orientacion, ax..az = acelerometro [g],
+    gx..gz = giroscopo [grados/s], c = 1 si la punta toca (Hall)
 
   Uso: conectar la compu a la red "J2-Stylus" (clave stylus2026) y en esta carpeta
       python -m http.server 5173
@@ -14,8 +15,9 @@
 
   Teclas: R referencia (cursor al centro)  C borrar  ESPACIO bajar/levantar el lapiz
           + / - sensibilidad               S guardar PNG
-  Pestana "Orientacion": modelo 3D de la placa girando con el cuaternion, como en
-  el visor de Processing (sin los vectores gravedad y giro, que no van en la trama).
+  Pestana "Orientacion": modelo 3D de la placa girando con el cuaternion, con el
+  vector gravedad (acelerometro) y el vector giro (giroscopo), como en el visor de
+  Processing.
   El trazo se sigue dibujando mientras se mira esa pestana.
 -->
 <html lang="es">
@@ -94,6 +96,9 @@
       <span class="k">inclinacion X</span><span class="v" id="dX">—</span>
       <span class="k">inclinacion Y</span><span class="v" id="dY">—</span>
       <span class="k">giro Z</span><span class="v" id="dZ">—</span>
+      <h2>Sensores</h2>
+      <span class="k" style="color:rgb(220,175,40)">|gravedad|</span><span class="v" id="dA">—</span>
+      <span class="k" style="color:rgb(215,70,200)">velocidad de giro</span><span class="v" id="dW">—</span>
       <h2>Cuaternion</h2>
       <span class="k">q0 q1</span><span class="v" id="dQa">—</span>
       <span class="k">q2 q3</span><span class="v" id="dQb">—</span>
@@ -126,6 +131,8 @@ document.getElementById('url').textContent = URL_WS;
 
 let q = [1, 0, 0, 0];          // ultimo cuaternion recibido
 let contacto = false;          // ultimo contacto recibido (Hall)
+let acc = [0, 0, 1];           // acelerometro [g]
+let giro = [0, 0, 0];          // giroscopo suavizado para la vista [grados/s]
 let qRef = null;               // referencia: se toma con el primer dato y con R
 
 function conectar() {
@@ -133,11 +140,14 @@ function conectar() {
   ws.onopen = () => setEstado(true, 'conectado a ' + HOST);
   ws.onmessage = (ev) => {
     const f = String(ev.data).split(',');
-    if (f.length !== 5) return;
+    if (f.length !== 11) return;
     const v = f.map(Number);
     if (v.some(Number.isNaN)) return;
     q = v.slice(0, 4);
-    contacto = v[4] === 1;
+    acc = v.slice(4, 7);
+    // el visor suaviza 0,3 por muestra a 100 Hz; a 50 Hz equivale a 0,5 por trama
+    for (let i = 0; i < 3; i++) giro[i] += 0.5 * (v[7 + i] - giro[i]);
+    contacto = v[10] === 1;
     if (!qRef) referencia();
   };
   ws.onclose = () => { setEstado(false, 'desconectado, reintentando...'); setTimeout(conectar, 1000); };
@@ -340,7 +350,31 @@ function dibujarOrientacion() {
     c.fillText(txt, t[0] - 4, t[1] + 5);
   }
 
+  // GRAVEDAD: el acelerometro mide +1 g hacia arriba en reposo; la gravedad es -a
+  flecha(qd, acc.map(x => -x * ESC_G), 'rgba(250,205,60,1)', 'gravedad', true);
+
+  // GIRO: eje (mano derecha) y largo = velocidad; arco = sentido de giro.
+  // Histeresis: aparece por encima de GIRO_MIN y se va por debajo de la mitad,
+  // con un fundido, para que no titile con giros lentos (igual que el visor).
+  const ahora = performance.now(), dt = Math.min(0.1, (ahora - tPrevio) / 1000);
+  tPrevio = ahora;
+  const wn = Math.hypot(...giro);
+  if (wn > GIRO_MIN) giroVisible = true;
+  else if (wn < GIRO_MIN * 0.5) giroVisible = false;
+  alfaGiro += ((giroVisible ? 1 : 0) - alfaGiro) * 0.25;
+  if (alfaGiro > 0.02 && wn > 1e-3) {
+    const largo = 110 + Math.min(wn * ESC_GIRO, 120);   // minimo 110 px para que no quede dentro de la placa
+    const e = giro.map(x => x / wn);
+    const col = `rgba(235,80,220,${alfaGiro.toFixed(3)})`;
+    flecha(qd, e.map(x => x * (largo - 14)), col, 'giro', false);
+    cono(enPantalla(qd, e.map(x => x * (largo - 16))), enPantalla(qd, e.map(x => x * (largo + 8))), 8, col);
+    faseArco += Math.min(wn, 720) * Math.PI / 180 * 0.5 * dt;   // el arco avanza en el sentido del giro
+    arcoGiro(qd, e, largo, col);
+  }
+
   // numeros
+  document.getElementById('dA').textContent = Math.hypot(...acc).toFixed(3) + ' g';
+  document.getElementById('dW').textContent = wn.toFixed(0) + ' °/s';
   const rv = qRef ? vectorRotacion(mult(conj(qRef), q)) : [0, 0, 0];
   const g = (x) => (x >= 0 ? '+' : '') + x.toFixed(1) + '°';
   document.getElementById('dX').textContent = g(rv[0]);
@@ -348,6 +382,59 @@ function dibujarOrientacion() {
   document.getElementById('dZ').textContent = g(rv[2]);
   document.getElementById('dQa').textContent = q[0].toFixed(3) + '  ' + q[1].toFixed(3);
   document.getElementById('dQb').textContent = q[2].toFixed(3) + '  ' + q[3].toFixed(3);
+}
+
+// ---- vectores (mismas escalas que el visor) ----
+const ESC_G = 110;       // px por g
+const ESC_GIRO = 0.9;    // px por grado/s
+const GIRO_MIN = 8;      // grados/s: por debajo no se dibuja el giro
+let giroVisible = false, alfaGiro = 0, faseArco = 0, tPrevio = performance.now();
+let uArco = [1, 0, 0];   // inicio del arco, se arrastra de un cuadro al otro
+
+const cruz = (a, b) => [a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]];
+const normal = (a) => { const n = Math.hypot(...a) || 1; return a.map(x => x / n); };
+
+// flecha desde el centro de la placa hasta v (ejes del sensor)
+function flecha(qd, v, col, nombre, bola) {
+  const c = ctx3, o = enPantalla(qd, [0, 0, 0]), p = enPantalla(qd, v);
+  c.strokeStyle = c.fillStyle = col; c.lineWidth = 5; c.lineCap = 'round';
+  c.beginPath(); c.moveTo(o[0], o[1]); c.lineTo(p[0], p[1]); c.stroke();
+  if (bola) { c.beginPath(); c.arc(p[0], p[1], 7 * DCAM / (DCAM - p[2]), 0, 2 * Math.PI); c.fill(); }
+  c.font = '600 15px ui-sans-serif, system-ui, sans-serif';
+  c.fillText(nombre, p[0] + 10, p[1] - 10);
+}
+
+// punta de flecha de la base b a la punta p (ya en pantalla): un triangulo
+function cono(b, p, r, col) {
+  const dx = p[0] - b[0], dy = p[1] - b[1], n = Math.hypot(dx, dy);
+  const k = r * DCAM / (DCAM - b[2]);
+  const nx = n > 1e-3 ? -dy / n * k : k, ny = n > 1e-3 ? dx / n * k : 0;
+  ctx3.fillStyle = col;
+  ctx3.beginPath(); ctx3.moveTo(p[0], p[1]);
+  ctx3.lineTo(b[0] + nx, b[1] + ny); ctx3.lineTo(b[0] - nx, b[1] - ny);
+  ctx3.closePath(); ctx3.fill();
+}
+
+// arco de 270 grados alrededor del eje de giro, cerca de la punta, con punta de
+// flecha: marca hacia donde gira. u se arrastra del cuadro anterior (transporte
+// paralelo) para que el arco no salte cuando el eje cambia de direccion.
+function arcoGiro(qd, e, largo, col) {
+  const pe = uArco[0]*e[0] + uArco[1]*e[1] + uArco[2]*e[2];
+  let u = [uArco[0] - pe*e[0], uArco[1] - pe*e[1], uArco[2] - pe*e[2]];
+  if (Math.hypot(...u) < 1e-2) u = cruz(e, Math.abs(e[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]);
+  u = normal(u); uArco = u;
+  const v = cruz(e, u);                       // (u, v, e) de mano derecha
+  const r = 30, d = largo * 0.72, N = 36, pts = [];
+  for (let k = 0; k <= N; k++) {
+    const t = faseArco + k / N * 1.5 * Math.PI;   // t creciente = sentido positivo (mano derecha)
+    pts.push(enPantalla(qd, [0, 1, 2].map(j => e[j] * d + r * (Math.cos(t) * u[j] + Math.sin(t) * v[j]))));
+  }
+  const c = ctx3;
+  c.strokeStyle = col; c.lineWidth = 3;
+  c.beginPath();
+  for (let k = 0; k <= N - 3; k++) k ? c.lineTo(pts[k][0], pts[k][1]) : c.moveTo(pts[k][0], pts[k][1]);
+  c.stroke();
+  cono(pts[N - 4], pts[N], 7, col);
 }
 
 let pestana = 'trazo';

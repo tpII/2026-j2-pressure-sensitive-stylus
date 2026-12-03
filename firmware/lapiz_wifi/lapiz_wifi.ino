@@ -4,8 +4,8 @@
 //
 // Es firmware/lapiz_orientacion (mismo Madgwick embebido, beta adaptativo 0,033 en
 // movimiento / 0,1 en reposo, misma calibracion y mismo Hall) pero en vez de mandar
-// todo por el puerto serie manda por Wi-Fi solo lo necesario para dibujar el trazo
-// en la SPA (webapp/index.html), igual que el visor de Processing.
+// todo por el puerto serie manda por Wi-Fi lo que usa la SPA (webapp/SPA/index.html):
+// el trazo y la vista 3D con los vectores gravedad y giro, como el visor de Processing.
 //
 // Red: el ESP32 levanta su propia red (SoftAP) "J2-Stylus", clave "stylus2026",
 // y un servidor WebSocket en ws://192.168.4.1:81/ (como firmware/wifi_stream).
@@ -16,11 +16,13 @@
 //   core 0  red: atiende el WebSocket y cada 20 ms (50 Hz) manda el ultimo estado.
 // Si la red se traba, el sensado no se entera: sigue a 100 Hz.
 //
-// Trama: una linea de texto por mensaje, 5 campos separados por coma
-//   q0,q1,q2,q3,c
+// Trama: una linea de texto por mensaje, 11 campos separados por coma
+//   q0,q1,q2,q3,ax,ay,az,gx,gy,gz,c
 //   q0..q3: cuaternion de orientacion (sensor -> mundo, z del mundo hacia arriba)
+//   ax..az: acelerometro [g], sin bias (vector gravedad)
+//   gx..gz: giroscopo [grados/s], sin bias (vector giro)
 //   c:      1 = la punta toca (Hall), 0 = en el aire o Hall no conectado
-//   ejemplo: 0.7759,0.0484,0.6278,-0.0392,1
+//   ejemplo: 0.7759,0.0484,0.6278,-0.0392,0.012,-0.020,0.998,1.2,-0.4,0.3,1
 //
 // Conexiones: MPU6050 SDA -> 21, SCL -> 22. Hall SS49E: 1 VCC -> 3V3, 2 GND -> GND,
 // 3 OUT -> GPIO 34. OJO: no GPIO 4 como en lapiz_orientacion, porque el GPIO 4 es
@@ -91,8 +93,8 @@ static uint8_t hallPicos = 0;
 static bool hallInit = false, contacto = false, hayHall = false;
 
 // Ultimo estado: lo escribe el sensado (core 1) y lo lee la red (core 0)
-struct Estado { float q[4]; bool contacto; };
-static Estado ultimo = {{1, 0, 0, 0}, false};
+struct Estado { float q[4]; float a[3]; float g[3]; bool contacto; };
+static Estado ultimo = {{1, 0, 0, 0}, {0, 0, 1}, {0, 0, 0}, false};
 static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
 static volatile uint32_t muestrasSeg = 0;    // solo para el informe por serie
 
@@ -264,6 +266,8 @@ void tareaSensado(void *arg) {
 
         portENTER_CRITICAL(&mux);
         ultimo.q[0] = q0; ultimo.q[1] = q1; ultimo.q[2] = q2; ultimo.q[3] = q3;
+        ultimo.a[0] = ax; ultimo.a[1] = ay; ultimo.a[2] = az;
+        ultimo.g[0] = gx * RAD_TO_DEG_F; ultimo.g[1] = gy * RAD_TO_DEG_F; ultimo.g[2] = gz * RAD_TO_DEG_F;
         ultimo.contacto = contacto;
         portEXIT_CRITICAL(&mux);
 
@@ -275,7 +279,7 @@ void tareaSensado(void *arg) {
 // ---------------------------------------------------------------- red (core 0)
 void tareaRed(void *arg) {
     uint32_t tEnvio = millis();
-    char msg[64];
+    char msg[128];
     for (;;) {
         ws.loop();
         if (millis() - tEnvio >= ENVIO_MS) {
@@ -284,8 +288,10 @@ void tareaRed(void *arg) {
             portENTER_CRITICAL(&mux);
             e = ultimo;
             portEXIT_CRITICAL(&mux);
-            int n = snprintf(msg, sizeof(msg), "%.4f,%.4f,%.4f,%.4f,%d",
-                             e.q[0], e.q[1], e.q[2], e.q[3], e.contacto ? 1 : 0);
+            int n = snprintf(msg, sizeof(msg), "%.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.3f,%.1f,%.1f,%.1f,%d",
+                             e.q[0], e.q[1], e.q[2], e.q[3],
+                             e.a[0], e.a[1], e.a[2], e.g[0], e.g[1], e.g[2],
+                             e.contacto ? 1 : 0);
             ws.broadcastTXT(msg, n);
         }
         vTaskDelay(1);

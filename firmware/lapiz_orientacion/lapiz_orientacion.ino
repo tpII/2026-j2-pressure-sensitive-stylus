@@ -12,7 +12,7 @@
 // Se usa con tools/visor_orientacion_vectores.
 //
 // Conexiones: MPU6050 SDA -> 21, SCL -> 22. Hall SS49E (cara plana de frente,
-// patas abajo: 1 VCC -> 3V3, 2 GND -> GND, 3 OUT -> GPIO 4). Si el Hall no esta
+// patas abajo: 1 VCC -> 3V3, 2 GND -> GND, 3 OUT -> GPIO 34). Si el Hall no esta
 // conectado el resto funciona igual (el contacto queda en 0 o se ignora en el visor).
 //
 // Salida (921600 baudios), una linea por muestra (100 Hz):
@@ -55,7 +55,7 @@
 #define ZUPT_SAMPLES  10
 
 // Hall SS49E (igual que ensayo_desplazamiento_hall)
-#define HALL_PIN           4      // ADC2: sirve sin Wi-Fi. Con Wi-Fi usar 32-39 (ADC1)
+#define HALL_PIN           34     // ADC1: el mismo pin que lapiz_wifi (el ADC2 no anda con Wi-Fi)
 #define HALL_ALFA          0.30f
 #define HALL_PICO_MV       300.0f
 #define HALL_PICO_CICLOS   2
