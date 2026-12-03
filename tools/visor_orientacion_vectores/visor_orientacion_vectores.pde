@@ -46,6 +46,11 @@ float[] acc = {0, 0, 1};           // acelerometro [g]
 float[] giro = {0, 0, 0};          // giroscopo filtrado [grados/s]
 boolean quieto = false, contactoHall = false, hayHall = false, usarHall = true;
 float hallMV = 0, hallBase = 0;
+float presion = 0;                  // presion de la punta [%], la calcula el firmware
+final int HIST_PRESION = 300;       // historia del grafico de presion (cuadros, ~5 s)
+float[] histPresion = new float[HIST_PRESION];
+int iHist = 0;
+final float PRESION_ON = 12;        // umbral de contacto del firmware, en % (20 mV de 165)
 boolean simulacion = false, refTomada = false;
 String modo = "conectando...", ultimoMsg = "";
 volatile int muestras = 0;
@@ -143,10 +148,12 @@ void serialEvent(Serial p) {
     }
     if (!s.startsWith("O,")) return;
     String[] f = split(s, ',');
-    // O + 13 valores: q0..q3, ax..az, gx..gz, quieto, hall_mV, contacto
+    // O + 14 valores: q0..q3, ax..az, gx..gz, quieto, hall_mV, contacto, presion
+    // (con un firmware anterior, sin presion, llegan 13 y la presion queda en 0)
     if (f.length < 14) return;
-    float[] v = new float[13];
-    for (int i = 0; i < 13; i++) {
+    int nv = min(f.length - 1, 14);
+    float[] v = new float[14];
+    for (int i = 0; i < nv; i++) {
       v[i] = float(f[i + 1]);
       if (Float.isNaN(v[i])) return;
     }
@@ -156,6 +163,7 @@ void serialEvent(Serial p) {
     quieto = v[10] > 0.5;
     hallMV = v[11];
     contactoHall = v[12] > 0.5;
+    presion = v[13];
     hayHall = hallBase > 300 && hallBase < 3000;
     muestras++;
   }
@@ -471,7 +479,67 @@ void dibujarHUD(float[] qa, float[] a, float[] w) {
     text("MODO SIMULACION", width - MARGEN, 30);
   }
   popStyle();
+  dibujarPresion();
   hint(ENABLE_DEPTH_TEST);
+}
+
+// ---------------- presion de la punta ----------------
+// Recuadro abajo a la derecha del lienzo: barra con el % actual y grafico de los
+// ultimos ~5 s. 0 % = punta suelta, 100 % = apretada a fondo (lo calcula el firmware
+// con la base del Hall medida al arrancar). La linea punteada es el umbral de contacto.
+void dibujarPresion() {
+  float pr = (hayHall && usarHall) ? presion : 0;
+  histPresion[iHist] = pr;
+  iHist = (iHist + 1) % HIST_PRESION;
+
+  final int W = 330, H = 120;
+  float x0 = lienzoX + lienzoW - 12 - W, y0 = lienzoY + lienzoH - 12 - H;
+  pushStyle();
+  noStroke();
+  fill(255, 235);
+  rect(x0, y0, W, H, 6);
+
+  // titulo y valor
+  textAlign(LEFT, BASELINE);
+  textFont(fuente);
+  fill(60);
+  text("Presion de la punta", x0 + 12, y0 + 22);
+  textAlign(RIGHT, BASELINE);
+  fill(pr >= PRESION_ON ? color(190, 40, 40) : color(110));
+  text(hayHall ? round(pr) + " %" : "sin Hall", x0 + W - 12, y0 + 22);
+
+  // barra vertical
+  float bx = x0 + 12, by = y0 + 32, bw = 22, bh = H - 44;
+  fill(225, 222, 212);
+  rect(bx, by, bw, bh, 3);
+  fill(25, 45, 110);
+  float hb = bh * constrain(pr, 0, 100) / 100.0;
+  rect(bx, by + bh - hb, bw, hb, 3);
+
+  // grafico en el tiempo
+  float gx = bx + bw + 12, gw = x0 + W - 12 - gx, gy = by, gh = bh;
+  stroke(225, 222, 212);
+  strokeWeight(1);
+  for (int k = 0; k <= 4; k++) line(gx, gy + gh * k / 4.0, gx + gw, gy + gh * k / 4.0);
+  // umbral de contacto (punteado)
+  stroke(190, 40, 40, 160);
+  float yu = gy + gh * (1 - PRESION_ON / 100.0);
+  for (float xx = gx; xx < gx + gw; xx += 8) line(xx, yu, min(xx + 4, gx + gw), yu);
+  noFill();
+  stroke(25, 45, 110);
+  strokeWeight(2);
+  beginShape();
+  for (int k = 0; k < HIST_PRESION; k++) {
+    float v = histPresion[(iHist + k) % HIST_PRESION];
+    vertex(gx + gw * k / (HIST_PRESION - 1.0), gy + gh * (1 - constrain(v, 0, 100) / 100.0));
+  }
+  endShape();
+  textFont(fuenteChica);
+  fill(130);
+  textAlign(LEFT, CENTER);
+  text("100 %", gx + 3, gy + 7);
+  text("0 %", gx + 3, gy + gh - 7);
+  popStyle();
 }
 
 // ---------------- teclado ----------------

@@ -5,11 +5,11 @@ Taller de Proyecto II 2026 — Grupo J2 — Pressure Sensitive Stylus
 
 | Carpeta | Contenido |
 |---|---|
-| `firmware/lapiz_orientacion` | Firmware final: Madgwick embebido en el ESP32 (β adaptativo 0,033 / 0,1), sin desplazamiento. Manda la orientación, el acelerómetro, el giróscopo y el contacto del Hall. |
-| `tools/visor_orientacion_vectores` | Visor de la demostración final (Processing): modelo 3D con la orientación, el vector gravedad (acelerómetro) y el vector giro (giróscopo, con el sentido de giro); dibujo por inclinación con el lápiz bajado por el Hall. |
+| `firmware/lapiz_orientacion` | Firmware final: Madgwick embebido en el ESP32 (β adaptativo 0,033 / 0,1), sin desplazamiento. Manda la orientación, el acelerómetro, el giróscopo, el contacto y la presión de la punta (Hall). |
+| `tools/visor_orientacion_vectores` | Visor de la demostración final (Processing): modelo 3D con la orientación, el vector gravedad (acelerómetro) y el vector giro (giróscopo, con el sentido de giro); dibujo por inclinación con el lápiz bajado por el Hall; barra y gráfico de la presión de la punta. |
 
-| `firmware/lapiz_wifi` | Firmware final con Wi-Fi: el mismo sensado de `lapiz_orientacion` en el núcleo 1 (100 Hz) y en el núcleo 0 la red propia `J2-Stylus` con un WebSocket que manda la orientación, el acelerómetro, el giróscopo y el contacto. |
-| `webapp/SPA` | SPA final (`index.html`): recibe los datos por Wi-Fi y dibuja el trazo por inclinación y el modelo 3D con los vectores gravedad y giro, igual que el visor de Processing. |
+| `firmware/lapiz_wifi` | Firmware final con Wi-Fi: el mismo sensado de `lapiz_orientacion` en el núcleo 1 (100 Hz) y en el núcleo 0 la red propia `J2-Stylus` con un WebSocket que manda la orientación, el acelerómetro, el giróscopo, el contacto y la presión. |
+| `webapp/SPA` | SPA final (`index.html`): recibe los datos por Wi-Fi y dibuja el trazo por inclinación y el modelo 3D con los vectores gravedad y giro, igual que el visor de Processing; barra y gráfico de la presión de la punta. |
 
 ### Uso por Wi-Fi (SPA)
 
@@ -20,7 +20,9 @@ Taller de Proyecto II 2026 — Grupo J2 — Pressure Sensitive Stylus
 5. R pone el cursor en el centro, C borra, ESPACIO baja o levanta el lápiz a mano, + / - cambian la sensibilidad, S guarda un PNG.
 6. La pestaña **Orientación** muestra el modelo 3D de la placa girando con el cuaternión, con el vector gravedad (amarillo) y el vector giro (magenta, con el arco del sentido de giro), como en el visor de Processing, y los ángulos respecto de la referencia. El trazo se sigue dibujando mientras tanto.
 
-Trama: una línea de texto por mensaje WebSocket, 50 por segundo: `q0,q1,q2,q3,ax,ay,az,gx,gy,gz,c` (cuaternión de orientación, acelerómetro en g, giróscopo en °/s y contacto de la punta, 1 = toca). Por ejemplo `0.7759,0.0484,0.6278,-0.0392,0.012,-0.020,0.998,1.2,-0.4,0.3,1`. Son los mismos datos que usa el visor de Processing (menos el reposo y la tensión del Hall): la SPA hace las mismas cuentas (vector de rotación respecto de la referencia, 12 px por grado, y las mismas escalas de los vectores).
+Trama: una línea de texto por mensaje WebSocket, 50 por segundo: `q0,q1,q2,q3,ax,ay,az,gx,gy,gz,c,p` (cuaternión de orientación, acelerómetro en g, giróscopo en °/s, contacto de la punta, 1 = toca, y presión en %). Por ejemplo `0.7759,0.0484,0.6278,-0.0392,0.012,-0.020,0.998,1.2,-0.4,0.3,1,42`. Son los mismos datos que usa el visor de Processing (menos el reposo y la tensión del Hall): la SPA hace las mismas cuentas (vector de rotación respecto de la referencia, 12 px por grado, y las mismas escalas de los vectores).
+
+Presión de la punta: medida con `firmware/ensayos/ensayo_hall_esp32` (03/12), la salida del Hall sube unos 165 mV desde la punta suelta hasta apretada a fondo. El firmware mide la base al arrancar (**con la punta suelta**) y calcula 0 % = base, 100 % = base + 165 mV (`PRESION_100_MV`). El contacto se da por encima del ~12 % (20 mV) y se suelta por debajo del ~7 % (12 mV).
 
 ### Uso por cable (Processing)
 
@@ -50,7 +52,8 @@ Cargar `firmware/lapiz_orientacion` en el ESP32 (placa ESP32 Dev Module, MPU6050
 
 | Carpeta | Contenido |
 |---|---|
-| `firmware/ensayo_hall` | Ensayo (PlatformIO, Arduino UNO): lectura del sensor Hall SS49E con filtro EMA y descarte de picos. |
+| `firmware/ensayos/ensayo_hall` | Ensayo (PlatformIO, Arduino UNO): lectura del sensor Hall SS49E con filtro EMA y descarte de picos. |
+| `firmware/ensayos/ensayo_hall_esp32` | Prueba del Hall conectado al ESP32 (GPIO 34): dice si está bien conectado y muestra la tensión, la diferencia con la base al acercar el imán y si el lápiz tocaría con los umbrales del firmware final. Monitor Serie o Serial Plotter a 115200. |
 | `tools/visor_hall` | Visor web (Web Serial) de la señal del sensor Hall. |
 | `tools/calibrar_presion_hall.py` | Curva de presion del Hall con una balanza: fuerza minima de contacto, resolucion e histeresis; genera `tools/calibracion_presion_hall.json`. |
 

@@ -16,13 +16,14 @@
 //   core 0  red: atiende el WebSocket y cada 20 ms (50 Hz) manda el ultimo estado.
 // Si la red se traba, el sensado no se entera: sigue a 100 Hz.
 //
-// Trama: una linea de texto por mensaje, 11 campos separados por coma
-//   q0,q1,q2,q3,ax,ay,az,gx,gy,gz,c
+// Trama: una linea de texto por mensaje, 12 campos separados por coma
+//   q0,q1,q2,q3,ax,ay,az,gx,gy,gz,c,p
 //   q0..q3: cuaternion de orientacion (sensor -> mundo, z del mundo hacia arriba)
 //   ax..az: acelerometro [g], sin bias (vector gravedad)
 //   gx..gz: giroscopo [grados/s], sin bias (vector giro)
 //   c:      1 = la punta toca (Hall), 0 = en el aire o Hall no conectado
-//   ejemplo: 0.7759,0.0484,0.6278,-0.0392,0.012,-0.020,0.998,1.2,-0.4,0.3,1
+//   p:      presion de la punta, 0..100 % (punta suelta .. apretada a fondo)
+//   ejemplo: 0.7759,0.0484,0.6278,-0.0392,0.012,-0.020,0.998,1.2,-0.4,0.3,1,42
 //
 // Conexiones: MPU6050 SDA -> 21, SCL -> 22. Hall SS49E: 1 VCC -> 3V3, 2 GND -> GND,
 // 3 OUT -> GPIO 34. OJO: no GPIO 4 como en lapiz_orientacion, porque el GPIO 4 es
@@ -77,8 +78,13 @@ static const uint32_t ENVIO_MS   = 20;        // 50 tramas por segundo
 #define HALL_ALFA          0.30f
 #define HALL_PICO_MV       300.0f
 #define HALL_PICO_CICLOS   2
-#define HALL_ON_MV         150.0f
-#define HALL_OFF_MV        100.0f
+// Presion de la punta, medida con ensayos/ensayo_hall_esp32 (03/12): desde la punta
+// suelta hasta apretada a fondo la salida sube ~165 mV. La base se mide al arrancar
+// con la punta suelta, asi que |hall - base| = 0 mV es 0 % y PRESION_100_MV es 100 %.
+#define PRESION_100_MV     165.0f
+// contacto: toca por encima del ~12 % y suelta por debajo del ~7 % (ruido ~ +-3 mV)
+#define HALL_ON_MV         20.0f
+#define HALL_OFF_MV        12.0f
 #define HALL_BASE_MUESTRAS 100
 
 static float q0 = 1, q1 = 0, q2 = 0, q3 = 0;
@@ -93,8 +99,8 @@ static uint8_t hallPicos = 0;
 static bool hallInit = false, contacto = false, hayHall = false;
 
 // Ultimo estado: lo escribe el sensado (core 1) y lo lee la red (core 0)
-struct Estado { float q[4]; float a[3]; float g[3]; bool contacto; };
-static Estado ultimo = {{1, 0, 0, 0}, {0, 0, 1}, {0, 0, 0}, false};
+struct Estado { float q[4]; float a[3]; float g[3]; bool contacto; float presion; };
+static Estado ultimo = {{1, 0, 0, 0}, {0, 0, 1}, {0, 0, 0}, false, 0};
 static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
 static volatile uint32_t muestrasSeg = 0;    // solo para el informe por serie
 
@@ -258,10 +264,12 @@ void tareaSensado(void *arg) {
         detectarReposo(ax, ay, az, gx, gy, gz);
         madgwickUpdate(gx, gy, gz, ax, ay, az, quieto ? BETA_REPOSO : BETA);
 
+        float presion = 0;
         if (hayHall) {
             float dHall = fabsf(hallLeer() - hallBase);
             if (!contacto && dHall > HALL_ON_MV) contacto = true;
             else if (contacto && dHall < HALL_OFF_MV) contacto = false;
+            presion = constrain(dHall / PRESION_100_MV * 100.0f, 0.0f, 100.0f);
         }
 
         portENTER_CRITICAL(&mux);
@@ -269,6 +277,7 @@ void tareaSensado(void *arg) {
         ultimo.a[0] = ax; ultimo.a[1] = ay; ultimo.a[2] = az;
         ultimo.g[0] = gx * RAD_TO_DEG_F; ultimo.g[1] = gy * RAD_TO_DEG_F; ultimo.g[2] = gz * RAD_TO_DEG_F;
         ultimo.contacto = contacto;
+        ultimo.presion = presion;
         portEXIT_CRITICAL(&mux);
 
         cuenta++;
@@ -288,10 +297,10 @@ void tareaRed(void *arg) {
             portENTER_CRITICAL(&mux);
             e = ultimo;
             portEXIT_CRITICAL(&mux);
-            int n = snprintf(msg, sizeof(msg), "%.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.3f,%.1f,%.1f,%.1f,%d",
+            int n = snprintf(msg, sizeof(msg), "%.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.3f,%.1f,%.1f,%.1f,%d,%.0f",
                              e.q[0], e.q[1], e.q[2], e.q[3],
                              e.a[0], e.a[1], e.a[2], e.g[0], e.g[1], e.g[2],
-                             e.contacto ? 1 : 0);
+                             e.contacto ? 1 : 0, e.presion);
             ws.broadcastTXT(msg, n);
         }
         vTaskDelay(1);

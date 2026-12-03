@@ -4,9 +4,10 @@
   manda firmware/lapiz_wifi y dibuja el trazo por inclinacion, con las mismas
   cuentas que el visor de Processing (tools/visor_orientacion_vectores).
 
-  Trama (una por mensaje WebSocket, 50 por segundo):  q0,q1,q2,q3,ax,ay,az,gx,gy,gz,c
+  Trama (una por mensaje WebSocket, 50 por segundo):  q0,q1,q2,q3,ax,ay,az,gx,gy,gz,c,p
     q0..q3 = cuaternion de orientacion, ax..az = acelerometro [g],
-    gx..gz = giroscopo [grados/s], c = 1 si la punta toca (Hall)
+    gx..gz = giroscopo [grados/s], c = 1 si la punta toca (Hall),
+    p = presion de la punta [%] (0 = suelta, 100 = apretada a fondo)
 
   Uso: conectar la compu a la red "J2-Stylus" (clave stylus2026) y en esta carpeta
       python -m http.server 5173
@@ -33,7 +34,7 @@
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
       --bg: #16181d; --fg: #e8e8e8; --muted: #9ca3af; --line: #2c313a;
-      --btn: #20242b; --ok: #34d399; --bad: #f87171;
+      --btn: #20242b; --ok: #34d399; --bad: #f87171; --tinta: #8aa4f0;
     }
   }
   * { box-sizing: border-box; }
@@ -64,6 +65,16 @@
   kbd { font-family: ui-monospace, Consolas, monospace; font-size: 11px; color: var(--muted); margin-left: 4px; }
   .sens { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
   footer { color: var(--muted); font-size: 12px; margin-top: 10px; }
+  .presion {
+    display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; align-items: center;
+    margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px;
+  }
+  .presion .ptit { font-size: 13px; color: var(--muted); white-space: nowrap; }
+  .presion .pval { font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; min-width: 4ch; }
+  .presion .pval.toca { color: var(--bad); }
+  .pbarra { grid-column: 1; height: 10px; border-radius: 5px; background: var(--line); overflow: hidden; }
+  .pbarra div { height: 100%; width: 0; background: var(--tinta); }
+  #pGraf { grid-column: 2; grid-row: 1 / span 3; width: 100%; height: 90px; display: block; }
   .pestanas { display: flex; gap: 4px; }
   .pestanas button { border-radius: 6px; }
   .pestanas button.activa { background: var(--fg); color: var(--bg); border-color: var(--fg); }
@@ -110,6 +121,13 @@
     <canvas id="capaCursor"></canvas>
   </div>
 
+  <div class="presion">
+    <div class="ptit">Presion de la punta</div>
+    <canvas id="pGraf"></canvas>
+    <div class="pval" id="pVal">—</div>
+    <div class="pbarra"><div id="pRelleno"></div></div>
+  </div>
+
   <div class="barra">
     <button id="bRef">Referencia<kbd>R</kbd></button>
     <button id="bBorrar">Borrar<kbd>C</kbd></button>
@@ -133,6 +151,7 @@ let q = [1, 0, 0, 0];          // ultimo cuaternion recibido
 let contacto = false;          // ultimo contacto recibido (Hall)
 let acc = [0, 0, 1];           // acelerometro [g]
 let giro = [0, 0, 0];          // giroscopo suavizado para la vista [grados/s]
+let presion = 0;               // presion de la punta [%], la calcula el firmware
 let qRef = null;               // referencia: se toma con el primer dato y con R
 
 function conectar() {
@@ -140,7 +159,7 @@ function conectar() {
   ws.onopen = () => setEstado(true, 'conectado a ' + HOST);
   ws.onmessage = (ev) => {
     const f = String(ev.data).split(',');
-    if (f.length !== 11) return;
+    if (f.length !== 12) return;
     const v = f.map(Number);
     if (v.some(Number.isNaN)) return;
     q = v.slice(0, 4);
@@ -148,6 +167,7 @@ function conectar() {
     // el visor suaviza 0,3 por muestra a 100 Hz; a 50 Hz equivale a 0,5 por trama
     for (let i = 0; i < 3; i++) giro[i] += 0.5 * (v[7 + i] - giro[i]);
     contacto = v[10] === 1;
+    presion = v[11];
     if (!qRef) referencia();
   };
   ws.onclose = () => { setEstado(false, 'desconectado, reintentando...'); setTimeout(conectar, 1000); };
@@ -254,6 +274,7 @@ function cuadro() {
   el.classList.toggle('abajo', lapizAbajo());
   document.getElementById('bLapiz').firstChild.textContent = lapizManual ? 'Levantar lapiz' : 'Bajar lapiz';
   if (pestana === 'orient') dibujarOrientacion();
+  dibujarPresion();
   requestAnimationFrame(cuadro);
 }
 
@@ -435,6 +456,44 @@ function arcoGiro(qd, e, largo, col) {
   for (let k = 0; k <= N - 3; k++) k ? c.lineTo(pts[k][0], pts[k][1]) : c.moveTo(pts[k][0], pts[k][1]);
   c.stroke();
   cono(pts[N - 4], pts[N], 7, col);
+}
+
+// ---- presion de la punta: valor, barra y grafico de los ultimos ~5 s ----
+// 0 % = punta suelta, 100 % = apretada a fondo (lo calcula el firmware con la base
+// del Hall medida al arrancar). La linea punteada es el umbral de contacto (~12 %).
+const PRESION_ON = 12;
+const HIST = 300;                                  // cuadros (~5 s a 60 Hz)
+const histPresion = new Array(HIST).fill(0);
+const cvP = document.getElementById('pGraf'), ctxP = cvP.getContext('2d');
+
+function dibujarPresion() {
+  histPresion.push(presion); histPresion.shift();
+  const el = document.getElementById('pVal');
+  el.textContent = Math.round(presion) + ' %';
+  el.classList.toggle('toca', contacto);
+  document.getElementById('pRelleno').style.width = Math.min(100, Math.max(0, presion)) + '%';
+
+  const dpr = window.devicePixelRatio || 1, w = cvP.clientWidth, h = cvP.clientHeight;
+  if (cvP.width !== Math.round(w * dpr) || cvP.height !== Math.round(h * dpr)) {
+    cvP.width = Math.round(w * dpr); cvP.height = Math.round(h * dpr);
+  }
+  const c = ctxP, css = getComputedStyle(document.documentElement);
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  c.clearRect(0, 0, w, h);
+  const Y = (v) => 4 + (h - 8) * (1 - Math.min(100, Math.max(0, v)) / 100);
+  c.strokeStyle = css.getPropertyValue('--line').trim(); c.lineWidth = 1;
+  c.beginPath();
+  for (let k = 0; k <= 4; k++) { const y = Math.round(Y(k * 25)) + 0.5; c.moveTo(0, y); c.lineTo(w, y); }
+  c.stroke();
+  c.strokeStyle = css.getPropertyValue('--bad').trim(); c.setLineDash([4, 4]);
+  c.beginPath(); c.moveTo(0, Y(PRESION_ON)); c.lineTo(w, Y(PRESION_ON)); c.stroke();
+  c.setLineDash([]);
+  c.strokeStyle = css.getPropertyValue('--tinta').trim(); c.lineWidth = 2; c.lineJoin = 'round';
+  c.beginPath();
+  histPresion.forEach((v, i) => { const x = w * i / (HIST - 1); i ? c.lineTo(x, Y(v)) : c.moveTo(x, Y(v)); });
+  c.stroke();
+  c.fillStyle = css.getPropertyValue('--muted').trim(); c.font = '11px ui-sans-serif, system-ui, sans-serif';
+  c.fillText('100 %', 4, 14); c.fillText('0 %', 4, h - 8);
 }
 
 let pestana = 'trazo';

@@ -16,9 +16,10 @@
 // conectado el resto funciona igual (el contacto queda en 0 o se ignora en el visor).
 //
 // Salida (921600 baudios), una linea por muestra (100 Hz):
-//   O,q0,q1,q2,q3,ax,ay,az,gx,gy,gz,quieto,hall_mV,contacto
+//   O,q0,q1,q2,q3,ax,ay,az,gx,gy,gz,quieto,hall_mV,contacto,presion
 //   q0..q3: cuaternion (sensor -> mundo, z del mundo hacia arriba)
 //   ax..az: acelerometro sin bias [g]   gx..gz: giroscopo sin bias [grados/s]
+//   presion: 0..100 % (punta suelta .. apretada a fondo)
 // Mensajes: lineas que empiezan con '#'.
 // Comandos por serie: 'z' = reiniciar la orientacion (sensor quieto),
 //                     'h' = nueva base del Hall (punta en el aire).
@@ -59,8 +60,13 @@
 #define HALL_ALFA          0.30f
 #define HALL_PICO_MV       300.0f
 #define HALL_PICO_CICLOS   2
-#define HALL_ON_MV         150.0f
-#define HALL_OFF_MV        100.0f
+// Presion de la punta, medida con ensayos/ensayo_hall_esp32 (03/12): desde la punta
+// suelta hasta apretada a fondo la salida sube ~165 mV. La base se mide al arrancar
+// con la punta suelta, asi que |hall - base| = 0 mV es 0 % y PRESION_100_MV es 100 %.
+#define PRESION_100_MV     165.0f
+// contacto: toca por encima del ~12 % y suelta por debajo del ~7 % (ruido ~ +-3 mV)
+#define HALL_ON_MV         20.0f
+#define HALL_OFF_MV        12.0f
 #define HALL_BASE_MUESTRAS 100
 
 static float q0 = 1, q1 = 0, q2 = 0, q3 = 0;
@@ -238,7 +244,7 @@ void setup() {
     hallMedirBase();
     initOrientacion();
     Serial.println("# Calibracion OK");
-    Serial.println("#cols O,q0,q1,q2,q3,ax,ay,az,gx,gy,gz,quieto,hall_mV,contacto");
+    Serial.println("#cols O,q0,q1,q2,q3,ax,ay,az,gx,gy,gz,quieto,hall_mV,contacto,presion");
     lastMicros = micros();
 }
 
@@ -270,9 +276,10 @@ void loop() {
     float dHall = fabsf(hall - hallBase);
     if (!contacto && dHall > HALL_ON_MV) contacto = true;
     else if (contacto && dHall < HALL_OFF_MV) contacto = false;
+    float presion = constrain(dHall / PRESION_100_MV * 100.0f, 0.0f, 100.0f);
 
-    Serial.printf("O,%.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,%d,%.0f,%d\n",
+    Serial.printf("O,%.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,%d,%.0f,%d,%.0f\n",
                   q0, q1, q2, q3, ax, ay, az,
                   gx * RAD_TO_DEG_F, gy * RAD_TO_DEG_F, gz * RAD_TO_DEG_F,
-                  quieto ? 1 : 0, hall, contacto ? 1 : 0);
+                  quieto ? 1 : 0, hall, contacto ? 1 : 0, presion);
 }
